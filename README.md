@@ -106,9 +106,35 @@ Report resources take a **Date Range** preset — Today, Yesterday, Last 7/14/30
 
 Custom dates accept either a date picker value or a raw `yyyyMMdd` string. The day you pick is the day that gets queried regardless of the server timezone.
 
+## Troubleshooting
+
+| Symptom | Cause |
+| --- | --- |
+| `Specified key is not registered.` (401) | The Access Key is wrong, or the server clock has drifted. The HMAC signature covers a timestamp that Coupang validates, so a skewed clock fails authentication. |
+| `Forbidden` (403) | The Open API is not enabled for this Partners account, or the account is serving a 24-hour suspension. |
+| `Coupang Partners rate limit exceeded` (429) | Stop the workflow. Three suspensions make the ban permanent. |
+| `Coupang allows at most N days per request` | Raised by the node before any call is made — narrow the date range. |
+
+Two things differ from the published API reference, both confirmed against the live gateway:
+
+- Authentication failures return **401**, not the 403 the docs list.
+- Gateway errors use a `{ code, message, transactionId }` body rather than the documented `{ rCode, rMessage }`. The node reads both.
+
 ## Compatibility
 
-Tested against n8n-workflow 2.x. Requires Node.js 20.15 or later.
+Tested against n8n 2.33.7 and n8n-workflow 2.x. Requires Node.js 20.15 or later.
+
+### Local development
+
+Symlink the built package into n8n's custom directory:
+
+```bash
+pnpm build
+mkdir -p ~/.n8n/custom/node_modules
+ln -sfn "$PWD" ~/.n8n/custom/node_modules/n8n-nodes-coupang-partners
+```
+
+Nodes loaded this way register under the package name `CUSTOM`, so a workflow JSON must reference the type as `CUSTOM.coupangPartners` rather than `n8n-nodes-coupang-partners.coupangPartners`. Installing through **Settings → Community Nodes** uses the full package name instead.
 
 ## Development
 

@@ -19,30 +19,58 @@ export const REPORT_PAGE_SIZE = 1000;
 /** Backstop so a malformed response can never spin the pagination loop forever. */
 const MAX_PAGES = 100;
 
+interface CoupangHttpError {
+	httpCode?: string;
+	statusCode?: number;
+	response?: { status?: number; body?: IDataObject; data?: IDataObject };
+	/** n8n stashes the parsed response body here once it wraps an error itself. */
+	context?: { data?: IDataObject };
+	cause?: {
+		response?: { status?: number; body?: IDataObject; data?: IDataObject };
+	};
+}
+
 /**
- * Turns a failed request into an error that names the actual cause.
- * Coupang answers errors with an HTTP status, so `rMessage` is only readable
- * here - by the time a caller inspects the response body the request already threw.
+ * The API answers documented failures with `{ rCode, rMessage }` but the gateway
+ * rejects bad keys with `{ code, message, transactionId }`, so both are read.
+ * Verified live: an unregistered key returns 401 with
+ * `{"code":"ERROR","message":"Specified key is not registered."}`.
  */
-function toCoupangError(
+function extractApiMessage(err: CoupangHttpError): string {
+	const payload = (err.response?.body ??
+		err.response?.data ??
+		err.context?.data ??
+		err.cause?.response?.body ??
+		err.cause?.response?.data ??
+		{}) as IDataObject;
+
+	return (
+		(payload.rMessage as string) ||
+		(payload.message as string) ||
+		''
+	).trim();
+}
+
+/**
+ * Turns a failed request into an error that names the actual cause. The response
+ * body is only readable here - by the time a caller could inspect it the request
+ * has already thrown, which is why the old rCode check never ran.
+ */
+export function toCoupangError(
 	node: INode,
 	error: unknown,
 	itemIndex: number,
 ): NodeApiError {
-	const err = error as {
-		httpCode?: string;
-		statusCode?: number;
-		response?: { status?: number; body?: IDataObject; data?: IDataObject };
-		message?: string;
-	};
+	const err = error as CoupangHttpError;
 
 	const status = Number(
-		err.httpCode ?? err.statusCode ?? err.response?.status ?? 0,
+		err.httpCode ??
+			err.statusCode ??
+			err.response?.status ??
+			err.cause?.response?.status ??
+			0,
 	);
-	const payload = (err.response?.body ??
-		err.response?.data ??
-		{}) as IDataObject;
-	const rMessage = (payload.rMessage as string) || '';
+	const apiMessage = extractApiMessage(err);
 
 	if (status === 429) {
 		return new NodeApiError(node, error as JsonObject, {
@@ -54,18 +82,31 @@ function toCoupangError(
 		});
 	}
 
+	// The gateway answers an unknown key or a bad signature with 401, not the 403
+	// the API docs list. Signature failures are frequently just clock drift, since
+	// the signed message carries a timestamp.
+	if (status === 401) {
+		return new NodeApiError(node, error as JsonObject, {
+			message: apiMessage || 'Coupang Partners rejected the credentials',
+			description:
+				'Check the Access Key and Secret Key. This also fires when the server clock has drifted, because the HMAC signature covers a timestamp that Coupang validates.',
+			httpCode: '401',
+			itemIndex,
+		});
+	}
+
 	if (status === 403) {
 		return new NodeApiError(node, error as JsonObject, {
-			message: rMessage || 'Coupang Partners rejected the credentials',
+			message: apiMessage || 'Coupang Partners refused the request',
 			description:
-				'Check the Access Key and Secret Key, and confirm the Open API is enabled for this Partners account. A 24-hour suspension also answers with 403.',
+				'Confirm the Open API is enabled for this Partners account. An account serving a 24-hour suspension also answers with 403.',
 			httpCode: '403',
 			itemIndex,
 		});
 	}
 
 	return new NodeApiError(node, error as JsonObject, {
-		...(rMessage ? { message: rMessage } : {}),
+		...(apiMessage ? { message: apiMessage } : {}),
 		...(status ? { httpCode: String(status) } : {}),
 		itemIndex,
 	});

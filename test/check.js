@@ -19,6 +19,7 @@ const {
 const {
 	assertDateRange,
 	resolveDateRange,
+	toCoupangError,
 	toUrlList,
 	toYyyyMmDd,
 	unwrapResponse,
@@ -338,4 +339,80 @@ function runSyncChecks() {
 	assert.deepStrictEqual(optionsOf('categoryId'), documentedCategories);
 	assert.deepStrictEqual(optionsOf('brandId'), documentedBrands);
 	ok('category and brand dropdowns match the documented code tables');
+
+	// --- error mapping ---------------------------------------------------------
+	// Shapes below were captured from live responses, not from the docs: the
+	// gateway rejects an unknown key with 401 and a `{code, message}` body, while
+	// the docs only describe 403 and `{rCode, rMessage}`.
+
+	const httpError = (status, body, nest) =>
+		nest
+			? { cause: { response: { status, body } } }
+			: { httpCode: String(status), response: { status, body } };
+
+	{
+		const err = toCoupangError(
+			node,
+			httpError(401, {
+				code: 'ERROR',
+				message: 'Specified key is not registered.',
+			}),
+			0,
+		);
+		assert.strictEqual(err.httpCode, '401');
+		assert.strictEqual(err.message, 'Specified key is not registered.');
+		assert.match(err.description, /clock has drifted/);
+		ok('401 surfaces the gateway message instead of a generic auth error');
+	}
+
+	{
+		const err = toCoupangError(node, httpError(429, {}), 0);
+		assert.strictEqual(err.httpCode, '429');
+		assert.match(err.message, /rate limit exceeded/);
+		assert.match(err.description, /24 hours/);
+		ok('429 warns about the suspension thresholds');
+	}
+
+	{
+		// Documented envelope still wins when the API sends one.
+		const err = toCoupangError(
+			node,
+			httpError(400, { rCode: '400', rMessage: 'Invalid Category Id' }),
+			0,
+		);
+		assert.strictEqual(err.httpCode, '400');
+		assert.strictEqual(err.message, 'Invalid Category Id');
+		ok('rMessage from the documented envelope is preserved');
+	}
+
+	{
+		// n8n sometimes hands the original response down under `cause`.
+		const err = toCoupangError(
+			node,
+			httpError(401, { message: 'Specified key is not registered.' }, true),
+			0,
+		);
+		assert.strictEqual(err.httpCode, '401');
+		assert.strictEqual(err.message, 'Specified key is not registered.');
+		ok('error payload is found even when nested under cause');
+	}
+
+	{
+		// What n8n actually throws: it wraps the axios error itself and moves the
+		// parsed body onto `context.data`, so `response.data` is already gone by
+		// the time this node sees it. Confirmed by running the node under n8n.
+		const err = toCoupangError(
+			node,
+			{
+				httpCode: '401',
+				context: {
+					data: { code: 'ERROR', message: 'Specified key is not registered.' },
+				},
+			},
+			0,
+		);
+		assert.strictEqual(err.httpCode, '401');
+		assert.strictEqual(err.message, 'Specified key is not registered.');
+		ok('error payload is found on a pre-wrapped n8n error (context.data)');
+	}
 }
