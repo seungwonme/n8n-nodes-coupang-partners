@@ -34,6 +34,7 @@
 		"lint": "eslint \"nodes/**/*.ts\" \"credentials/**/*.ts\"",
 		"lintfix": "eslint \"nodes/**/*.ts\" \"credentials/**/*.ts\" --fix",
 		"test": "tsc && node test/check.js",
+		"test:live": "tsc && node test/live.js",
 		"prepublishOnly": "pnpm run build && pnpm run lint && node test/check.js"
 	},
 	"files": [

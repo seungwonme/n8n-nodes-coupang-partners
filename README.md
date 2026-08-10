@@ -147,6 +147,15 @@ pnpm lint
 
 `pnpm test` cross-checks the signature against the reference implementation in the API docs and asserts the category/brand tables still match the documented codes. It needs no API keys.
 
+To verify against the real API, copy the env template and fill in your keys:
+
+```bash
+cp .env.example .env   # COUPANG_ACCESS_KEY / COUPANG_SECRET_KEY
+pnpm test:live
+```
+
+`pnpm test:live` spends **exactly 3 API calls** — goldbox, search and deeplink — and prints the count before spending any of them. It covers the one thing the offline suite cannot: that a real 200 response unwraps into the items this node promises. Do not run it in a loop; the account-wide limit is roughly 30 calls per hour.
+
 ## Upgrading from 0.1.x
 
 0.2.0 changes the output shape and one input field:
