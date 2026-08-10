@@ -11,7 +11,7 @@ export const LinksOperations: INodeProperties[] = [
 				name: 'Create Deeplink',
 				value: 'createDeeplink',
 				description:
-					'Convert Coupang URLs to partner tracking short URLs',
+					'Convert Coupang product URLs into tracked partner short links',
 				action: 'Create deeplink',
 			},
 		],
@@ -25,16 +25,15 @@ export const LinksOperations: INodeProperties[] = [
 ];
 
 export const LinksFields: INodeProperties[] = [
-	// Coupang URLs
 	{
 		displayName: 'Coupang URLs',
 		name: 'coupangUrls',
 		type: 'string',
+		typeOptions: { multipleValues: true, multipleValueButtonText: 'Add URL' },
 		description:
-			'Coupang product URLs to convert (comma-separated for multiple URLs)',
-		placeholder:
-			'e.g., https://www.coupang.com/vp/products/184614775',
-		default: '',
+			'Coupang product URLs to convert. Pass an expression returning an array to convert many at once.',
+		placeholder: 'https://www.coupang.com/vp/products/184614775',
+		default: [],
 		required: true,
 		displayOptions: {
 			show: {
@@ -43,13 +42,13 @@ export const LinksFields: INodeProperties[] = [
 			},
 		},
 	},
-	// Sub ID
 	{
 		displayName: 'Sub ID',
 		name: 'subId',
 		type: 'string',
-		description: 'Channel ID for tracking',
-		placeholder: 'e.g., my-channel',
+		description:
+			'Channel ID registered in Coupang Partners. Links generated without a registered Sub ID are excluded from commission settlement.',
+		placeholder: 'e.g. my-blog',
 		default: '',
 		displayOptions: {
 			show: {

@@ -1,50 +1,45 @@
-import * as crypto from 'crypto';
 import {
+	IDataObject,
 	IExecuteFunctions,
-	IHttpRequestMethods,
 	INodeExecutionData,
 	INodeType,
 	INodeTypeDescription,
-	NodeOperationError,
 } from 'n8n-workflow';
-import { ProductsOperations, ProductsFields } from './Descriptions/products';
-import { ReportsOperations, ReportsFields } from './Descriptions/reports';
 import {
-	AdsReportsOperations,
+	assertDateRange,
+	coupangApiRequest,
+	coupangApiRequestAllPages,
+	resolveDateRange,
+	toUrlList,
+	toYyyyMmDd,
+	unwrapResponse,
+} from './GenericFunctions';
+import { ProductsFields, ProductsOperations } from './Descriptions/products';
+import {
+	REPORTS_MAX_SPAN_DAYS,
+	REPORTS_MIN_DATE,
+	ReportsFields,
+	ReportsOperations,
+} from './Descriptions/reports';
+import {
+	ADS_REPORTS_MAX_SPAN_DAYS,
+	ADS_REPORTS_MIN_DATE,
 	AdsReportsFields,
+	AdsReportsOperations,
 } from './Descriptions/adsReports';
-import { LinksOperations, LinksFields } from './Descriptions/links';
+import { LinksFields, LinksOperations } from './Descriptions/links';
 
-const BASE_URL = 'https://api-gateway.coupang.com';
-const API_PATH =
-	'/v2/providers/affiliate_open_api/apis/openapi/v1';
-
-function generateHmac(
-	method: string,
-	path: string,
-	queryString: string,
-	secretKey: string,
-	accessKey: string,
-): string {
-	// Generate datetime in YYMMDDTHHMMSSZ format (GMT)
-	const now = new Date();
-	const datetime = now
-		.toISOString()
-		.replace(/[-:]/g, '')
-		.replace(/\.\d{3}/, '')
-		.slice(2); // 250105T153022Z
-
-	// Construct message: datetime + method + path + querystring
-	const message = datetime + method + path + queryString;
-
-	// Generate HMAC-SHA256 signature
-	const signature = crypto
-		.createHmac('sha256', secretKey)
-		.update(message)
-		.digest('hex');
-
-	return `CEA algorithm=HmacSHA256, access-key=${accessKey}, signed-date=${datetime}, signature=${signature}`;
-}
+const REPORT_ENDPOINTS: Record<string, string> = {
+	getClicks: '/reports/clicks',
+	getOrders: '/reports/orders',
+	getCancels: '/reports/cancels',
+	getCommission: '/reports/commission',
+	getImpressionClick: '/reports/ads/impression-click',
+	getAdsOrders: '/reports/ads/orders',
+	getAdsCancels: '/reports/ads/cancels',
+	getAdsEcpm: '/reports/ads/performance',
+	getAdsCommission: '/reports/ads/commission',
+};
 
 export class CoupangPartners implements INodeType {
 	description: INodeTypeDescription = {
@@ -53,8 +48,7 @@ export class CoupangPartners implements INodeType {
 		icon: 'file:coupang-partners.svg',
 		group: ['transform'],
 		version: 1,
-		subtitle:
-			'={{$parameter["operation"] + ": " + $parameter["resource"]}}',
+		subtitle: '={{$parameter["resource"] + ": " + $parameter["operation"]}}',
 		description: 'Interact with Coupang Partners Open API',
 		defaults: {
 			name: 'Coupang Partners',
@@ -70,26 +64,37 @@ export class CoupangPartners implements INodeType {
 		],
 		properties: [
 			{
+				displayName:
+					'Coupang suspends an account for 24 hours past roughly 30 calls per hour, and permanently after three suspensions. Keep schedules infrequent and avoid putting this node inside a tight loop.',
+				name: 'rateLimitNotice',
+				type: 'notice',
+				default: '',
+			},
+			{
 				displayName: 'Resource',
 				name: 'resource',
 				type: 'options',
 				noDataExpression: true,
 				options: [
 					{
-						name: 'Products',
-						value: 'products',
-					},
-					{
-						name: 'Reports',
-						value: 'reports',
-					},
-					{
-						name: 'Ads Reports',
+						name: 'Ads Report',
 						value: 'adsReports',
+						description: 'Performance of category and dynamic banners',
 					},
 					{
-						name: 'Links',
+						name: 'Link',
 						value: 'links',
+						description: 'Convert Coupang URLs into tracked partner links',
+					},
+					{
+						name: 'Product',
+						value: 'products',
+						description: 'Browse and search Coupang products',
+					},
+					{
+						name: 'Report',
+						value: 'reports',
+						description: 'Clicks, orders, cancels and commission',
 					},
 				],
 				default: 'products',
@@ -102,6 +107,14 @@ export class CoupangPartners implements INodeType {
 			...AdsReportsFields,
 			...LinksOperations,
 			...LinksFields,
+			{
+				displayName: 'Simplify',
+				name: 'simple',
+				type: 'boolean',
+				description:
+					'Whether to return a simplified version of the response instead of the raw data. Simplified output emits one item per record; raw output emits the whole rCode/rMessage/data envelope as a single item.',
+				default: true,
+			},
 		],
 	};
 
@@ -109,228 +122,39 @@ export class CoupangPartners implements INodeType {
 		const items = this.getInputData();
 		const returnData: INodeExecutionData[] = [];
 
-		const credentials = await this.getCredentials('coupangPartnersApi');
-		const accessKey = credentials.accessKey as string;
-		const secretKey = credentials.secretKey as string;
-
 		for (let i = 0; i < items.length; i++) {
 			try {
 				const resource = this.getNodeParameter('resource', i) as string;
 				const operation = this.getNodeParameter('operation', i) as string;
+				const simple = this.getNodeParameter('simple', i, true) as boolean;
 
-				let method: IHttpRequestMethods = 'GET';
-				let path = API_PATH;
-				let body: object | undefined;
-				const qs: Record<string, string | number | boolean> = {};
+				let records: IDataObject[];
 
-				// Build request based on resource and operation
 				if (resource === 'products') {
-					const additionalOptions = this.getNodeParameter(
-						'additionalOptions',
+					records = await handleProducts.call(this, operation, i, simple);
+				} else if (resource === 'reports' || resource === 'adsReports') {
+					records = await handleReports.call(
+						this,
+						resource,
+						operation,
 						i,
-						{},
-					) as { subId?: string; imageSize?: string };
-
-					if (additionalOptions.subId) {
-						qs.subId = additionalOptions.subId;
-					}
-					if (additionalOptions.imageSize) {
-						qs.imageSize = additionalOptions.imageSize;
-					}
-
-					switch (operation) {
-						case 'getBestProducts': {
-							const categoryId = this.getNodeParameter(
-								'categoryId',
-								i,
-							) as number;
-							const limit = this.getNodeParameter('limit', i, 20) as number;
-							path += `/products/bestcategories/${categoryId}`;
-							qs.limit = limit;
-							break;
-						}
-						case 'getGoldbox': {
-							path += '/products/goldbox';
-							break;
-						}
-						case 'getCoupangPL': {
-							const limit = this.getNodeParameter('limit', i, 20) as number;
-							path += '/products/coupangPL';
-							qs.limit = limit;
-							break;
-						}
-						case 'getCoupangPLByBrand': {
-							const brandId = this.getNodeParameter('brandId', i) as number;
-							const limit = this.getNodeParameter('limit', i, 20) as number;
-							path += `/products/coupangPL/${brandId}`;
-							qs.limit = limit;
-							break;
-						}
-						case 'searchProducts': {
-							const keyword = this.getNodeParameter('keyword', i) as string;
-							const searchLimit = this.getNodeParameter(
-								'searchLimit',
-								i,
-								10,
-							) as number;
-							const srpLinkOnly = this.getNodeParameter(
-								'srpLinkOnly',
-								i,
-								false,
-							) as boolean;
-							path += '/products/search';
-							qs.keyword = keyword;
-							qs.limit = searchLimit;
-							qs.srpLinkOnly = srpLinkOnly;
-							break;
-						}
-						case 'getRecommended': {
-							const deviceId = this.getNodeParameter('deviceId', i, '') as string;
-							path += '/products/reco';
-							if (deviceId) {
-								qs.deviceId = deviceId;
-							}
-							break;
-						}
-					}
-				} else if (resource === 'reports') {
-					const startDate = this.getNodeParameter('startDate', i) as string;
-					const endDate = this.getNodeParameter('endDate', i) as string;
-					const additionalOptions = this.getNodeParameter(
-						'additionalOptions',
-						i,
-						{},
-					) as { subId?: string; page?: number };
-
-					qs.startDate = startDate;
-					qs.endDate = endDate;
-					if (additionalOptions.subId) {
-						qs.subId = additionalOptions.subId;
-					}
-					if (additionalOptions.page !== undefined) {
-						qs.page = additionalOptions.page;
-					}
-
-					switch (operation) {
-						case 'getClicks':
-							path += '/reports/clicks';
-							break;
-						case 'getOrders':
-							path += '/reports/orders';
-							break;
-						case 'getCancels':
-							path += '/reports/cancels';
-							break;
-						case 'getCommission':
-							path += '/reports/commission';
-							break;
-					}
-				} else if (resource === 'adsReports') {
-					const startDate = this.getNodeParameter('startDate', i) as string;
-					const endDate = this.getNodeParameter('endDate', i) as string;
-					const additionalOptions = this.getNodeParameter(
-						'additionalOptions',
-						i,
-						{},
-					) as { subId?: string; page?: number };
-
-					qs.startDate = startDate;
-					qs.endDate = endDate;
-					if (additionalOptions.subId) {
-						qs.subId = additionalOptions.subId;
-					}
-					if (additionalOptions.page !== undefined) {
-						qs.page = additionalOptions.page;
-					}
-
-					switch (operation) {
-						case 'getImpressionClick':
-							path += '/reports/ads/impression-click';
-							break;
-						case 'getAdsOrders':
-							path += '/reports/ads/orders';
-							break;
-						case 'getAdsCancels':
-							path += '/reports/ads/cancels';
-							break;
-						case 'getAdsEcpm':
-							path += '/reports/ads/performance';
-							break;
-						case 'getAdsCommission':
-							path += '/reports/ads/commission';
-							break;
-					}
-				} else if (resource === 'links') {
-					if (operation === 'createDeeplink') {
-						method = 'POST';
-						path += '/deeplink';
-						const coupangUrlsStr = this.getNodeParameter(
-							'coupangUrls',
-							i,
-						) as string;
-						const subId = this.getNodeParameter('subId', i, '') as string;
-
-						const coupangUrls = coupangUrlsStr
-							.split(',')
-							.map((url) => url.trim())
-							.filter((url) => url);
-
-						body = {
-							coupangUrls,
-							...(subId && { subId }),
-						};
-					}
-				}
-
-				// Build query string
-				const queryString = Object.keys(qs).length
-					? Object.entries(qs)
-							.map(
-								([key, value]) =>
-									`${encodeURIComponent(key)}=${encodeURIComponent(value)}`,
-							)
-							.join('&')
-					: '';
-
-				// Generate HMAC signature
-				const authorization = generateHmac(
-					method,
-					path,
-					queryString,
-					secretKey,
-					accessKey,
-				);
-
-				// Build full URL
-				const url =
-					BASE_URL + path + (queryString ? `?${queryString}` : '');
-
-				// Make request
-				const response = await this.helpers.httpRequest({
-					method,
-					url,
-					headers: {
-						Authorization: authorization,
-						'Content-Type': 'application/json',
-					},
-					body: body ? JSON.stringify(body) : undefined,
-					json: true,
-				});
-
-				// Check for API errors
-				if (response.rCode && response.rCode !== '0') {
-					throw new NodeOperationError(
-						this.getNode(),
-						`Coupang API Error: ${response.rMessage || 'Unknown error'}`,
-						{ itemIndex: i },
+						simple,
 					);
+				} else {
+					records = await handleLinks.call(this, i, simple);
 				}
 
-				returnData.push({ json: response });
+				returnData.push(
+					...records.map((record) => ({
+						json: record,
+						pairedItem: { item: i },
+					})),
+				);
 			} catch (error) {
 				if (this.continueOnFail()) {
 					returnData.push({
 						json: { error: (error as Error).message },
+						pairedItem: { item: i },
 					});
 					continue;
 				}
@@ -340,4 +164,188 @@ export class CoupangPartners implements INodeType {
 
 		return [returnData];
 	}
+}
+
+async function handleProducts(
+	this: IExecuteFunctions,
+	operation: string,
+	itemIndex: number,
+	simple: boolean,
+): Promise<IDataObject[]> {
+	const additionalOptions = this.getNodeParameter(
+		'additionalOptions',
+		itemIndex,
+		{},
+	) as { subId?: string; imageSize?: string };
+
+	const qs: IDataObject = {};
+	if (additionalOptions.subId) qs.subId = additionalOptions.subId;
+	if (additionalOptions.imageSize) qs.imageSize = additionalOptions.imageSize;
+
+	let endpoint: string;
+
+	switch (operation) {
+		case 'getBestProducts': {
+			const categoryId = this.getNodeParameter(
+				'categoryId',
+				itemIndex,
+			) as number;
+			endpoint = `/products/bestcategories/${categoryId}`;
+			qs.limit = this.getNodeParameter('limit', itemIndex, 20) as number;
+			break;
+		}
+		case 'getGoldbox': {
+			endpoint = '/products/goldbox';
+			break;
+		}
+		case 'getCoupangPL': {
+			endpoint = '/products/coupangPL';
+			qs.limit = this.getNodeParameter('limit', itemIndex, 20) as number;
+			break;
+		}
+		case 'getCoupangPLByBrand': {
+			const brandId = this.getNodeParameter('brandId', itemIndex) as number;
+			endpoint = `/products/coupangPL/${brandId}`;
+			qs.limit = this.getNodeParameter('limit', itemIndex, 20) as number;
+			break;
+		}
+		case 'searchProducts': {
+			endpoint = '/products/search';
+			qs.keyword = this.getNodeParameter('keyword', itemIndex) as string;
+			qs.limit = this.getNodeParameter('searchLimit', itemIndex, 10) as number;
+			qs.srpLinkOnly = this.getNodeParameter(
+				'srpLinkOnly',
+				itemIndex,
+				false,
+			) as boolean;
+			break;
+		}
+		default: {
+			endpoint = '/products/reco';
+			const deviceId = this.getNodeParameter(
+				'deviceId',
+				itemIndex,
+				'',
+			) as string;
+			if (deviceId) qs.deviceId = deviceId;
+			break;
+		}
+	}
+
+	const response = await coupangApiRequest.call(
+		this,
+		'GET',
+		endpoint,
+		qs,
+		itemIndex,
+	);
+
+	return simple ? unwrapResponse(operation, response) : [response];
+}
+
+async function handleReports(
+	this: IExecuteFunctions,
+	resource: string,
+	operation: string,
+	itemIndex: number,
+	simple: boolean,
+): Promise<IDataObject[]> {
+	const isAds = resource === 'adsReports';
+	const maxSpanDays = isAds ? ADS_REPORTS_MAX_SPAN_DAYS : REPORTS_MAX_SPAN_DAYS;
+	const minDate = isAds ? ADS_REPORTS_MIN_DATE : REPORTS_MIN_DATE;
+
+	const dateRange = this.getNodeParameter(
+		'dateRange',
+		itemIndex,
+		'last7',
+	) as string;
+	const preset = resolveDateRange(dateRange);
+
+	const startDate =
+		preset?.startDate ??
+		toYyyyMmDd(
+			this.getNode(),
+			this.getNodeParameter('startDate', itemIndex) as string,
+			'Start Date',
+			itemIndex,
+		);
+	const endDate =
+		preset?.endDate ??
+		toYyyyMmDd(
+			this.getNode(),
+			this.getNodeParameter('endDate', itemIndex) as string,
+			'End Date',
+			itemIndex,
+		);
+
+	assertDateRange(
+		this.getNode(),
+		startDate,
+		endDate,
+		maxSpanDays,
+		minDate,
+		itemIndex,
+	);
+
+	const additionalOptions = this.getNodeParameter(
+		'additionalOptions',
+		itemIndex,
+		{},
+	) as { subId?: string; pageIntervalMs?: number };
+
+	const qs: IDataObject = { startDate, endDate };
+	if (additionalOptions.subId) qs.subId = additionalOptions.subId;
+
+	const endpoint = REPORT_ENDPOINTS[operation];
+	const returnAll = this.getNodeParameter(
+		'returnAll',
+		itemIndex,
+		false,
+	) as boolean;
+
+	if (returnAll) {
+		const records = await coupangApiRequestAllPages.call(
+			this,
+			endpoint,
+			qs,
+			itemIndex,
+			additionalOptions.pageIntervalMs ?? 1000,
+		);
+
+		return simple ? records : [{ rCode: '0', rMessage: '', data: records }];
+	}
+
+	qs.page = this.getNodeParameter('page', itemIndex, 0) as number;
+
+	const response = await coupangApiRequest.call(
+		this,
+		'GET',
+		endpoint,
+		qs,
+		itemIndex,
+	);
+
+	return simple ? unwrapResponse(operation, response) : [response];
+}
+
+async function handleLinks(
+	this: IExecuteFunctions,
+	itemIndex: number,
+	simple: boolean,
+): Promise<IDataObject[]> {
+	const coupangUrls = toUrlList(
+		this.getNodeParameter('coupangUrls', itemIndex) as string | string[],
+	);
+	const subId = this.getNodeParameter('subId', itemIndex, '') as string;
+
+	const response = await coupangApiRequest.call(
+		this,
+		'POST',
+		'/deeplink',
+		{},
+		itemIndex,
+		{ coupangUrls, ...(subId ? { subId } : {}) },
+	);
+
+	return simple ? unwrapResponse('createDeeplink', response) : [response];
 }
