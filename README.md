@@ -114,11 +114,13 @@ Custom dates accept either a date picker value or a raw `yyyyMMdd` string. The d
 | `Forbidden` (403) | The Open API is not enabled for this Partners account, or the account is serving a 24-hour suspension. |
 | `Coupang Partners rate limit exceeded` (429) | Stop the workflow. Three suspensions make the ban permanent. |
 | `Coupang allows at most N days per request` | Raised by the node before any call is made — narrow the date range. |
+| `url convert failed` on Create Deeplink | The product is delisted or the URL is not a Coupang product page. Returned as HTTP 200 with `rCode 400`. |
 
-Two things differ from the published API reference, both confirmed against the live gateway:
+Three things differ from the published API reference, all confirmed against the live gateway:
 
 - Authentication failures return **401**, not the 403 the docs list.
 - Gateway errors use a `{ code, message, transactionId }` body rather than the documented `{ rCode, rMessage }`. The node reads both.
+- **A 200 does not always mean success.** Create Deeplink answers `200 OK` with `{ rCode: "400", rMessage: "url convert failed" }` for a delisted product, so the node checks the envelope on every response instead of trusting the HTTP status.
 
 ## Compatibility
 

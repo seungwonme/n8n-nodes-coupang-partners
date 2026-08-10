@@ -18,6 +18,7 @@ const {
 } = require('../dist/credentials/CoupangPartnersApi.credentials');
 const {
 	assertDateRange,
+	assertOkEnvelope,
 	resolveDateRange,
 	toCoupangError,
 	toUrlList,
@@ -415,4 +416,32 @@ function runSyncChecks() {
 		assert.strictEqual(err.message, 'Specified key is not registered.');
 		ok('error payload is found on a pre-wrapped n8n error (context.data)');
 	}
+
+	// --- body-level failures on an HTTP 200 -----------------------------------
+	// Deeplink really does answer 200 with {rCode:"400", rMessage:"url convert
+	// failed"} for a delisted product, so transport success is not enough.
+
+	assert.doesNotThrow(() =>
+		assertOkEnvelope(node, { rCode: '0', rMessage: '', data: [] }, 0),
+	);
+	assert.doesNotThrow(
+		() => assertOkEnvelope(node, { data: [] }, 0),
+		'a payload without rCode must pass through',
+	);
+	assert.throws(
+		() =>
+			assertOkEnvelope(
+				node,
+				{ rCode: '400', rMessage: 'url convert failed' },
+				0,
+			),
+		/url convert failed/,
+		'a 200 carrying rCode 400 must not be treated as data',
+	);
+	assert.throws(
+		() => assertOkEnvelope(node, { rCode: 500 }, 0),
+		/rCode 500/,
+		'numeric rCode without rMessage still fails',
+	);
+	ok('HTTP 200 with a non-zero rCode is rejected (deeplink returns this)');
 }

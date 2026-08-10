@@ -112,6 +112,32 @@ export function toCoupangError(
 	});
 }
 
+/**
+ * Not every failure arrives as an HTTP error. Deeplink in particular answers
+ * `200 OK` with `{ rCode: "400" }` in the body, so a response that is fine at the
+ * transport layer still has to be checked before it is treated as data.
+ * Verified live against the real API.
+ */
+export function assertOkEnvelope(
+	node: INode,
+	response: IDataObject,
+	itemIndex: number,
+): void {
+	const rCode = response?.rCode;
+	if (rCode === undefined || rCode === null) return;
+	if (String(rCode) === '0') return;
+
+	const rMessage = String(response.rMessage ?? '').trim();
+
+	throw new NodeApiError(node, response as JsonObject, {
+		message: rMessage || `Coupang Partners returned rCode ${rCode}`,
+		description:
+			'The request reached Coupang and returned HTTP 200, but the response body reports a failure.',
+		httpCode: String(rCode),
+		itemIndex,
+	});
+}
+
 export async function coupangApiRequest(
 	this: IExecuteFunctions,
 	method: IHttpRequestMethods,
@@ -120,8 +146,10 @@ export async function coupangApiRequest(
 	itemIndex: number,
 	body?: IDataObject,
 ): Promise<IDataObject> {
+	let response: IDataObject;
+
 	try {
-		return (await this.helpers.httpRequestWithAuthentication.call(
+		response = (await this.helpers.httpRequestWithAuthentication.call(
 			this,
 			'coupangPartnersApi',
 			{
@@ -136,6 +164,10 @@ export async function coupangApiRequest(
 	} catch (error) {
 		throw toCoupangError(this.getNode(), error, itemIndex);
 	}
+
+	assertOkEnvelope(this.getNode(), response, itemIndex);
+
+	return response;
 }
 
 /**

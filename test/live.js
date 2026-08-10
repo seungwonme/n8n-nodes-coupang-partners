@@ -5,9 +5,13 @@
  * the one thing it cannot: that a real 200 response unwraps into the items the
  * node claims to produce.
  *
- * Needs a .env (see .env.example). Spends exactly 3 API calls and prints the
- * count before spending any of them, because Coupang suspends an account for
- * 24 hours past roughly 30 calls per hour and permanently after three strikes.
+ * Needs a .env (see .env.example). A full run spends 3 API calls and a single
+ * step spends 1-2; the budget is enforced in code and the count is reported on
+ * exit. Coupang suspends an account for 24 hours past roughly 30 calls per hour
+ * and permanently after three strikes, so do not loop this.
+ *
+ *   node test/live.js            모든 단계
+ *   node test/live.js deeplink   한 단계만 (goldbox / search / deeplink)
  */
 const assert = require('assert');
 const fs = require('fs');
@@ -24,6 +28,18 @@ const {
 } = require('../dist/nodes/coupang-partners/GenericFunctions');
 
 const CALL_BUDGET = 3;
+
+/**
+ * The deeplink step needs a product that is live right now. The example URL in
+ * the API doc is already delisted - it answers `rCode 400 "url convert failed"` -
+ * so the URL is built from a product goldbox just returned instead of being
+ * hardcoded. COUPANG_TEST_PRODUCT_URL overrides it.
+ */
+const productUrlFor = (productId) =>
+	`https://www.coupang.com/vp/products/${productId}`;
+
+/** Set by the goldbox step so deeplink can convert a product known to be live. */
+let liveProductUrl = null;
 
 /** Minimal .env reader - not worth a dependency for three keys. */
 function loadEnv() {
@@ -43,6 +59,7 @@ const env = { ...loadEnv(), ...process.env };
 const accessKey = env.COUPANG_ACCESS_KEY;
 const secretKey = env.COUPANG_SECRET_KEY;
 const subId = env.COUPANG_SUB_ID || '';
+const deeplinkUrlOverride = env.COUPANG_TEST_PRODUCT_URL || '';
 
 if (!accessKey || !secretKey) {
 	process.stderr.write(
@@ -98,20 +115,36 @@ async function call(method, endpoint, qs = {}, body) {
 
 const ok = (label) => process.stdout.write(`  ok  ${label}\n`);
 
+/**
+ * A 200 does not mean success: deeplink answers 200 with `{ rCode: "400" }`.
+ * Surface rMessage, otherwise a body-level failure reads as a bare number.
+ */
+function assertOkEnvelope(response, label) {
+	if (String(response.rCode) === '0') return;
+	const detail = String(response.rMessage ?? '').trim() || '(rMessage 없음)';
+	throw new Error(`${label}: rCode=${response.rCode} - ${detail}`);
+}
+
+// `node test/live.js deeplink` reruns one step instead of spending the full budget.
+const only = process.argv[2];
+const runStep = (name) => !only || only === name;
+
 (async () => {
 	process.stdout.write(
-		`이 스크립트는 쿠팡 API를 정확히 ${CALL_BUDGET}회 호출합니다.\n` +
-			'시간당 약 30회를 넘기면 24시간 정지되므로 반복 실행하지 마세요.\n\n',
+		only
+			? `${only} 단계만 실행합니다 (최대 ${CALL_BUDGET}회 호출).\n\n`
+			: `이 스크립트는 쿠팡 API를 정확히 ${CALL_BUDGET}회 호출합니다.\n` +
+					'시간당 약 30회를 넘기면 24시간 정지되므로 반복 실행하지 마세요.\n\n',
 	);
 
 	// 1. Goldbox - no parameters, so it proves auth works and `data` is an array.
-	{
+	if (runStep('goldbox')) {
 		const response = await call(
 			'GET',
 			'/products/goldbox',
 			subId ? { subId } : {},
 		);
-		assert.strictEqual(String(response.rCode), '0', `rCode=${response.rCode}`);
+		assertOkEnvelope(response, 'goldbox');
 
 		const items = unwrapResponse('getGoldbox', response);
 		assert.ok(items.length > 0, 'goldbox returned no products');
@@ -122,18 +155,19 @@ const ok = (label) => process.stdout.write(`  ok  ${label}\n`);
 			response.data.length,
 			'one item per record',
 		);
+		liveProductUrl = productUrlFor(items[0].productId);
 		ok(`goldbox: ${items.length} items, one per record (auth + array unwrap)`);
 	}
 
 	// 2. Search - the only operation whose payload nests products under a shared
 	//    landing URL, and the only one that puts a Korean keyword in the signature.
-	{
+	if (runStep('search')) {
 		const response = await call('GET', '/products/search', {
 			keyword: '노트북',
 			limit: 3,
 			...(subId ? { subId } : {}),
 		});
-		assert.strictEqual(String(response.rCode), '0', `rCode=${response.rCode}`);
+		assertOkEnvelope(response, 'search');
 
 		const items = unwrapResponse('searchProducts', response);
 		assert.ok(items.length > 0, 'search returned nothing');
@@ -154,17 +188,25 @@ const ok = (label) => process.stdout.write(`  ok  ${label}\n`);
 
 	// 3. Deeplink - the only POST, so it proves the signature covers method and
 	//    path without the body leaking into it.
-	{
+	if (runStep('deeplink')) {
+		// Running this step alone skips goldbox, so fetch one live product first.
+		if (!deeplinkUrlOverride && !liveProductUrl) {
+			const goldbox = await call('GET', '/products/goldbox', {});
+			assertOkEnvelope(goldbox, 'goldbox (deeplink용 상품 확보)');
+			liveProductUrl = productUrlFor(goldbox.data[0].productId);
+		}
+
+		const targetUrl = deeplinkUrlOverride || liveProductUrl;
 		const response = await call(
 			'POST',
 			'/deeplink',
 			{},
 			{
-				coupangUrls: ['https://www.coupang.com/vp/products/184614775'],
+				coupangUrls: [targetUrl],
 				...(subId ? { subId } : {}),
 			},
 		);
-		assert.strictEqual(String(response.rCode), '0', `rCode=${response.rCode}`);
+		assertOkEnvelope(response, 'deeplink');
 
 		const items = unwrapResponse('createDeeplink', response);
 		assert.strictEqual(items.length, 1);
