@@ -5,13 +5,14 @@
  * the one thing it cannot: that a real 200 response unwraps into the items the
  * node claims to produce.
  *
- * Needs a .env (see .env.example). A full run spends 3 API calls and a single
+ * Needs a .env (see .env.example). A full run spends 5 API calls and a single
  * step spends 1-2; the budget is enforced in code and the count is reported on
  * exit. Coupang suspends an account for 24 hours past roughly 30 calls per hour
  * and permanently after three strikes, so do not loop this.
  *
  *   node test/live.js            모든 단계
- *   node test/live.js deeplink   한 단계만 (goldbox / search / deeplink)
+ *   node test/live.js deeplink   한 단계만
+ *                                (goldbox / search / deeplink / reco / reports)
  */
 const assert = require('assert');
 const fs = require('fs');
@@ -24,10 +25,12 @@ const {
 	COUPANG_API_PATH,
 } = require('../dist/credentials/CoupangPartnersApi.credentials');
 const {
+	resolveDateRange,
 	unwrapResponse,
 } = require('../dist/nodes/coupang-partners/GenericFunctions');
 
-const CALL_BUDGET = 3;
+/** goldbox, search, deeplink, reco, reports - plus one spare for a solo rerun. */
+const CALL_BUDGET = 6;
 
 /**
  * The deeplink step needs a product that is live right now. The example URL in
@@ -212,6 +215,49 @@ const runStep = (name) => !only || only === name;
 		assert.strictEqual(items.length, 1);
 		assert.ok(items[0].shortenUrl, 'no shortenUrl in deeplink response');
 		ok(`deeplink: POST signed correctly, got ${items[0].shortenUrl}`);
+	}
+
+	// 4. Reco - the only operation the docs describe as returning a bare object
+	//    instead of an array, so it is the one unwrap branch nothing else covers.
+	if (runStep('reco')) {
+		const response = await call(
+			'GET',
+			'/products/reco',
+			subId ? { subId } : {},
+		);
+		assertOkEnvelope(response, 'reco');
+
+		const shape = Array.isArray(response.data) ? 'array' : typeof response.data;
+		const items = unwrapResponse('getRecommended', response);
+		assert.ok(items.length > 0, 'reco returned nothing');
+		assert.ok(items[0].productId, 'reco item has no productId');
+		ok(`reco: data is ${shape}, unwrapped to ${items.length} item(s)`);
+	}
+
+	// 5. Reports - nine operations share this envelope and none had ever been
+	//    called. Also exercises the Last 7 Days preset against the real API.
+	if (runStep('reports')) {
+		const range = resolveDateRange('last7');
+		const response = await call('GET', '/reports/clicks', {
+			startDate: range.startDate,
+			endDate: range.endDate,
+			...(subId ? { subId } : {}),
+			page: 0,
+		});
+		assertOkEnvelope(response, 'reports/clicks');
+
+		assert.ok(
+			Array.isArray(response.data),
+			`reports data must be an array, got ${typeof response.data}`,
+		);
+		const items = unwrapResponse('getClicks', response);
+		assert.strictEqual(items.length, response.data.length);
+		ok(
+			`reports/clicks ${range.startDate}-${range.endDate}: ${items.length} rows, array envelope confirmed`,
+		);
+		if (items.length > 0) {
+			ok(`reports row keys: ${Object.keys(items[0]).join(', ')}`);
+		}
 	}
 
 	process.stdout.write(`\nlive checks passed (${spent} API calls spent)\n`);

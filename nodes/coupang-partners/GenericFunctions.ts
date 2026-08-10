@@ -208,7 +208,11 @@ export async function coupangApiRequestAllPages(
 /**
  * Splits the `{ rCode, rMessage, data }` envelope into one item per record.
  * The shape of `data` differs per operation, so this cannot be a blanket unwrap:
- * search nests its products and adds a shared landing URL, reco returns a single object.
+ * search nests its products under `productData` and adds a shared landing URL.
+ *
+ * The array and single-object branches are both load-bearing. The docs describe
+ * reco as returning one object, but live it answers with an array of 20 - so the
+ * shape is decided from the payload, never from the operation name.
  */
 export function unwrapResponse(
 	operation: string,

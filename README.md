@@ -91,7 +91,7 @@ Per-group limits documented by Coupang: search 50/minute, reports and ads report
 | --- | --- |
 | Search Products | One item per product, each carrying the shared `landingUrl` |
 | Search Products with *Search Page Link Only* | A single item holding just `landingUrl` |
-| Get Recommended Products | A single item — the API returns one product |
+| Get Recommended Products | One item per recommendation (the API returns ~20, despite the docs showing one) |
 | Everything else | One item per row of `data` |
 
 Turn **Simplify** off to get the raw `{ rCode, rMessage, data }` envelope as a single item.
@@ -116,11 +116,14 @@ Custom dates accept either a date picker value or a raw `yyyyMMdd` string. The d
 | `Coupang allows at most N days per request` | Raised by the node before any call is made — narrow the date range. |
 | `url convert failed` on Create Deeplink | The product is delisted or the URL is not a Coupang product page. Returned as HTTP 200 with `rCode 400`. |
 
-Three things differ from the published API reference, all confirmed against the live gateway:
+Four things differ from the published API reference, all confirmed against the live gateway:
 
 - Authentication failures return **401**, not the 403 the docs list.
 - Gateway errors use a `{ code, message, transactionId }` body rather than the documented `{ rCode, rMessage }`. The node reads both.
 - **A 200 does not always mean success.** Create Deeplink answers `200 OK` with `{ rCode: "400", rMessage: "url convert failed" }` for a delisted product, so the node checks the envelope on every response instead of trusting the HTTP status.
+- Get Recommended Products returns an **array** of about 20 products. The docs show a single object. The node decides the shape from the payload rather than the operation, so both work.
+
+The example product URL in the API reference (`184614775`) is delisted and no longer converts.
 
 ## Compatibility
 
