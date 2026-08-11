@@ -8,7 +8,7 @@ Browse and search Coupang products, turn product URLs into tracked affiliate lin
 
 ## Installation
 
-In n8n, go to **Settings → Community Nodes → Install** and enter:
+In n8n, go to **Settings -> Community Nodes -> Install** and enter:
 
 ```
 n8n-nodes-coupang-partners
@@ -22,9 +22,9 @@ npm install n8n-nodes-coupang-partners
 
 ## Credentials
 
-You need an **Access Key** and **Secret Key** from Coupang Partners (파트너스 → 도움말 → Open API). Both are secrets.
+You need an **Access Key** and **Secret Key** from Coupang Partners (파트너스 -> 도움말 -> Open API). Both are secrets.
 
-Add them under **Credentials → Coupang Partners API**, then press **Test** — the node signs a real request against the Goldbox endpoint to confirm the key pair works before you build anything on it.
+Add them under **Credentials -> Coupang Partners API**, then press **Test** - the node signs a real request against the Goldbox endpoint to confirm the key pair works before you build anything on it.
 
 Every request is signed with HMAC-SHA256 over `signedDate + method + path + queryString`, so your server clock must be accurate.
 
@@ -77,7 +77,7 @@ Window: up to 14 days per request, data from 20211025.
 Practical consequences:
 
 - Do not put this node inside a tight loop or a minute-level schedule.
-- **Return All** on a report resource spends one API call per 1000 records. The node waits 1 second between pages by default; raise **Options → Page Interval (Ms)** if you are close to the limit.
+- **Return All** on a report resource spends one API call per 1000 records. The node waits 1 second between pages by default; raise **Options -> Page Interval (Ms)** if you are close to the limit.
 - Date ranges are validated locally, so an out-of-range window fails instantly instead of burning a call.
 - A 429 response is surfaced as an explicit rate-limit error rather than a generic HTTP failure.
 
@@ -102,7 +102,7 @@ Turn **Simplify** off to get the raw `{ rCode, rMessage, data }` envelope as a s
 
 ## Date ranges
 
-Report resources take a **Date Range** preset — Today, Yesterday, Last 7/14/30 Days — or **Custom** with two date pickers. Presets are computed in KST, matching how Coupang dates its reports.
+Report resources take a **Date Range** preset - Today, Yesterday, Last 7/14/30 Days - or **Custom** with two date pickers. Presets are computed in KST, matching how Coupang dates its reports.
 
 Custom dates accept either a date picker value or a raw `yyyyMMdd` string. The day you pick is the day that gets queried regardless of the server timezone.
 
@@ -113,7 +113,7 @@ Custom dates accept either a date picker value or a raw `yyyyMMdd` string. The d
 | `Specified key is not registered.` (401) | The Access Key is wrong, or the server clock has drifted. The HMAC signature covers a timestamp that Coupang validates, so a skewed clock fails authentication. |
 | `Forbidden` (403) | The Open API is not enabled for this Partners account, or the account is serving a 24-hour suspension. |
 | `Coupang Partners rate limit exceeded` (429) | Stop the workflow. Three suspensions make the ban permanent. |
-| `Coupang allows at most N days per request` | Raised by the node before any call is made — narrow the date range. |
+| `Coupang allows at most N days per request` | Raised by the node before any call is made - narrow the date range. |
 | `url convert failed` on Create Deeplink | The product is delisted or the URL is not a Coupang product page. Returned as HTTP 200 with `rCode 400`. |
 
 Four things differ from the published API reference, all confirmed against the live gateway:
@@ -139,7 +139,7 @@ mkdir -p ~/.n8n/custom/node_modules
 ln -sfn "$PWD" ~/.n8n/custom/node_modules/n8n-nodes-coupang-partners
 ```
 
-Nodes loaded this way register under the package name `CUSTOM`, so a workflow JSON must reference the type as `CUSTOM.coupangPartners` rather than `n8n-nodes-coupang-partners.coupangPartners`. Installing through **Settings → Community Nodes** uses the full package name instead.
+Nodes loaded this way register under the package name `CUSTOM`, so a workflow JSON must reference the type as `CUSTOM.coupangPartners` rather than `n8n-nodes-coupang-partners.coupangPartners`. Installing through **Settings -> Community Nodes** uses the full package name instead.
 
 ## Development
 
@@ -159,7 +159,7 @@ cp .env.example .env   # COUPANG_ACCESS_KEY / COUPANG_SECRET_KEY
 pnpm test:live
 ```
 
-`pnpm test:live` spends **exactly 3 API calls** — goldbox, search and deeplink — and prints the count before spending any of them. It covers the one thing the offline suite cannot: that a real 200 response unwraps into the items this node promises. Do not run it in a loop; the account-wide limit is roughly 30 calls per hour.
+`pnpm test:live` spends **exactly 3 API calls** - goldbox, search and deeplink - and prints the count before spending any of them. It covers the one thing the offline suite cannot: that a real 200 response unwraps into the items this node promises. Do not run it in a loop; the account-wide limit is roughly 30 calls per hour.
 
 ## Upgrading from 0.1.x
 
